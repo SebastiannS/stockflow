@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"stockflow-backend/internal/db"
+	"stockflow-backend/internal/handler"
+	"stockflow-backend/internal/service"
 )
 
 func main() {
@@ -33,12 +35,23 @@ func main() {
 
 	log.Println("connected to PostgreSQL")
 
+	productSvc := service.NewProductService(pool)
+	productHandler := handler.NewProductHandler(productSvc)
+	stockSvc := service.NewStockService(pool)
+	stockHandler := handler.NewStockHandler(stockSvc)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /api/products", productHandler.List)
+	mux.HandleFunc("POST /api/products", productHandler.Create)
+	mux.HandleFunc("PUT /api/products/{id}", productHandler.Update)
+	mux.HandleFunc("DELETE /api/products/{id}", productHandler.Delete)
+	mux.HandleFunc("POST /api/products/{id}/stock", stockHandler.Adjust)
+	mux.HandleFunc("GET /api/products/{id}/movements", stockHandler.ListMovements)
 
 	addr := ":" + port
 	log.Printf("server listening on %s", addr)
