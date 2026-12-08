@@ -1,0 +1,221 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"stockflow-backend/internal/db"
+	"stockflow-backend/internal/model"
+)
+
+func openTestPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		databaseURL = "postgres://stockflow:stockflow_password@localhost:5432/stockflow?sslmode=disable"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	pool, err := db.NewPool(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("failed to connect to test database: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Close()
+	})
+	return pool
+}
+
+func createTempProduct(t *testing.T, pool *pgxpool.Pool, prefix string, stock int) model.Product {
+	t.Helper()
+	svc := NewProductService(pool)
+	sku := fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+	price := 10000
+	p, err := svc.Create(context.Background(), model.CreateProductRequest{
+		SKU:   sku,
+		Name:  "Test " + sku,
+		Price: &price,
+		Stock: &stock,
+	})
+	if err != nil {
+		t.Fatalf("create temp product %s: %v", sku, err)
+	}
+
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, `DELETE FROM sales_order_items WHERE sku = $1`, p.SKU)
+		_, _ = pool.Exec(ctx, `DELETE FROM stock_movements WHERE product_id = $1`, p.ID)
+		_, _ = pool.Exec(ctx, `DELETE FROM products WHERE id = $1`, p.ID)
+	})
+	return p
+}
+
+func TestStockAdjust_InsufficientStockRejectedWithNothingWritten(t *testing.T) {
+	pool := openTestPool(t)
+	prod := createTempProduct(t, pool, "TEST-INSUFF", 5)
+	stockSvc := NewStockService(pool)
+
+	qty := 10
+	_, err := stockSvc.Adjust(context.Background(), prod.ID, model.AdjustStockRequest{
+		Type: "out",
+		Qty:  &qty,
+		Note: "overdraw test",
+	})
+
+	var insuff *InsufficientStockError
+	if !errors.As(err, &insuff) {
+		t.Fatalf("expected InsufficientStockError, got %v", err)
+	}
+	if insuff.Available != 5 {
+		t.Fatalf("expected available=5, got %d", insuff.Available)
+	}
+
+	var currentStock int
+	if err := pool.QueryRow(context.Background(), `SELECT stock FROM products WHERE id = $1`, prod.ID).Scan(&currentStock); err != nil {
+		t.Fatalf("query stock: %v", err)
+	}
+	if currentStock != 5 {
+		t.Fatalf("expected stock unchanged at 5, got %d", currentStock)
+	}
+
+	var movementCount int
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM stock_movements WHERE product_id = $1`, prod.ID).Scan(&movementCount); err != nil {
+		t.Fatalf("query movements: %v", err)
+	}
+	if movementCount != 0 {
+		t.Fatalf("expected 0 stock_movements written, got %d", movementCount)
+	}
+}
+
+func TestStockAdjust_HappyPathWritesMovementAndUpdatesStock(t *testing.T) {
+	pool := openTestPool(t)
+	prod := createTempProduct(t, pool, "TEST-HAPPY", 5)
+	stockSvc := NewStockService(pool)
+
+	qty := 7
+	res, err := stockSvc.Adjust(context.Background(), prod.ID, model.AdjustStockRequest{
+		Type: "in",
+		Qty:  &qty,
+		Note: "restock delivery",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Product.Stock != 12 {
+		t.Fatalf("expected updated stock=12, got %d", res.Product.Stock)
+	}
+	if res.Movement.Type != "in" || res.Movement.Qty != 7 {
+		t.Fatalf("unexpected movement: %+v", res.Movement)
+	}
+
+	var movementCount int
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM stock_movements WHERE product_id = $1`, prod.ID).Scan(&movementCount); err != nil {
+		t.Fatalf("query movements: %v", err)
+	}
+	if movementCount != 1 {
+		t.Fatalf("expected 1 stock_movement written, got %d", movementCount)
+	}
+}
+
+func TestOrderCreate_AtomicRollbackOnInsufficientItem(t *testing.T) {
+	pool := openTestPool(t)
+	prodA := createTempProduct(t, pool, "TEST-ORD-A", 10)
+	prodB := createTempProduct(t, pool, "TEST-ORD-B", 1)
+	orderSvc := NewOrderService(pool)
+
+	qtyA := 3
+	qtyB := 5
+	_, err := orderSvc.Create(context.Background(), model.CreateOrderRequest{
+		Customer: "Test Atomic",
+		Items: []model.OrderItemRequest{
+			{SKU: prodA.SKU, Qty: &qtyA},
+			{SKU: prodB.SKU, Qty: &qtyB},
+		},
+	})
+
+	var insuff *InsufficientStockError
+	if !errors.As(err, &insuff) {
+		t.Fatalf("expected InsufficientStockError, got %v", err)
+	}
+	if insuff.SKU != prodB.SKU || insuff.Available != 1 {
+		t.Fatalf("expected sku=%s available=1, got sku=%s available=%d", prodB.SKU, insuff.SKU, insuff.Available)
+	}
+
+	var stockA int
+	if err := pool.QueryRow(context.Background(), `SELECT stock FROM products WHERE id = $1`, prodA.ID).Scan(&stockA); err != nil {
+		t.Fatalf("query prodA stock: %v", err)
+	}
+	if stockA != 10 {
+		t.Fatalf("expected prodA stock rolled back to 10, got %d", stockA)
+	}
+}
+
+func TestOrderCreate_ConcurrentOrdersNeverGoNegative(t *testing.T) {
+	pool := openTestPool(t)
+	prod := createTempProduct(t, pool, "TEST-CONC", 5)
+	orderSvc := NewOrderService(pool)
+
+	const workers = 10
+	var (
+		wg        sync.WaitGroup
+		succeeded atomic.Int32
+		rejected  atomic.Int32
+		mu        sync.Mutex
+		orderIDs  []int
+	)
+
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, oid := range orderIDs {
+			_, _ = pool.Exec(ctx, `DELETE FROM sales_order_items WHERE order_id = $1`, oid)
+			_, _ = pool.Exec(ctx, `DELETE FROM sales_orders WHERE id = $1`, oid)
+		}
+	})
+
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			qty := 2
+			ord, err := orderSvc.Create(context.Background(), model.CreateOrderRequest{
+				Customer: fmt.Sprintf("Buyer-%d", idx),
+				Items:    []model.OrderItemRequest{{SKU: prod.SKU, Qty: &qty}},
+			})
+			if err == nil {
+				succeeded.Add(1)
+				mu.Lock()
+				orderIDs = append(orderIDs, ord.ID)
+				mu.Unlock()
+				return
+			}
+			var insuff *InsufficientStockError
+			if errors.As(err, &insuff) {
+				rejected.Add(1)
+				return
+			}
+			t.Errorf("unexpected error from worker %d: %v", idx, err)
+		}(i)
+	}
+	wg.Wait()
+
+	if succeeded.Load() != 2 || rejected.Load() != 8 {
+		t.Fatalf("expected 2 succeeded and 8 rejected, got succeeded=%d rejected=%d", succeeded.Load(), rejected.Load())
+	}
+
+	var finalStock int
+	if err := pool.QueryRow(context.Background(), `SELECT stock FROM products WHERE id = $1`, prod.ID).Scan(&finalStock); err != nil {
+		t.Fatalf("query final stock: %v", err)
+	}
+	if finalStock != 1 {
+		t.Fatalf("expected final stock=1 (never negative), got %d", finalStock)
+	}
+}
