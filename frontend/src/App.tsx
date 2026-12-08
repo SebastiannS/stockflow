@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from './api/client';
+import { OrdersPage } from './components/OrdersPage';
 import { ProductsPage } from './components/ProductsPage';
 import { SummaryCards } from './components/SummaryCards';
 import type { Product } from './types/api';
 
+type ActiveTab = 'products' | 'orders';
+
 function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('products');
   const [summaryProducts, setSummaryProducts] = useState<Product[]>([]);
   const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
 
@@ -28,13 +32,40 @@ function App() {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <h1>StockFlow</h1>
-        <span className="subtitle">Inventory &amp; Sales Mini ERP</span>
+        <div>
+          <h1>StockFlow</h1>
+          <span className="subtitle">Inventory &amp; Sales Mini ERP</span>
+        </div>
+
+        <nav className="tabs">
+          <button
+            type="button"
+            className={activeTab === 'products' ? 'btn-filter active' : 'btn-filter'}
+            onClick={() => setActiveTab('products')}
+          >
+            Products
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'orders' ? 'btn-filter active' : 'btn-filter'}
+            onClick={() => setActiveTab('orders')}
+          >
+            Orders &amp; Create Order
+          </button>
+        </nav>
       </header>
 
       <main className="app-main">
         <SummaryCards products={summaryProducts} />
-        <ProductsPage refreshTrigger={refreshTrigger} onMutated={handleMutated} />
+        {activeTab === 'products' ? (
+          <ProductsPage refreshTrigger={refreshTrigger} onMutated={handleMutated} />
+        ) : (
+          <OrdersPage
+            products={summaryProducts}
+            refreshTrigger={refreshTrigger}
+            onMutated={handleMutated}
+          />
+        )}
       </main>
     </div>
   );

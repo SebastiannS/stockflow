@@ -22,11 +22,18 @@ body {
 
 .app-header {
   display: flex;
-  align-items: baseline;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   border-bottom: 1px solid #cbd5e1;
   padding-bottom: 12px;
   margin-bottom: 20px;
+}
+
+.tabs {
+  display: flex;
+  gap: 8px;
 }
 
 .app-header h1 {
@@ -284,4 +291,50 @@ th {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 6px;
+}
+
+.alert-success {
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  color: #166534;
+  padding: 10px 12px;
+  border-radius: 4px;
+  margin-bottom: 12px;
+}
+
+.order-items-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.order-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.order-item-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+}
+
+.order-item-row select {
+  flex: 1;
+}
+
+.qty-input {
+  width: 90px;
+}
+
+.row-highlight-error {
+  border-color: #ef4444;
+  background: #fef2f2;
 }
