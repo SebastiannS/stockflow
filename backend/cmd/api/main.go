@@ -39,6 +39,8 @@ func main() {
 	productHandler := handler.NewProductHandler(productSvc)
 	stockSvc := service.NewStockService(pool)
 	stockHandler := handler.NewStockHandler(stockSvc)
+	orderSvc := service.NewOrderService(pool)
+	orderHandler := handler.NewOrderHandler(orderSvc)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +54,10 @@ func main() {
 	mux.HandleFunc("DELETE /api/products/{id}", productHandler.Delete)
 	mux.HandleFunc("POST /api/products/{id}/stock", stockHandler.Adjust)
 	mux.HandleFunc("GET /api/products/{id}/movements", stockHandler.ListMovements)
+	mux.HandleFunc("GET /api/orders", orderHandler.List)
+	mux.HandleFunc("POST /api/orders", orderHandler.Create)
+	mux.HandleFunc("POST /api/orders/{id}/cancel", orderHandler.Cancel)
+	mux.HandleFunc("GET /api/orders/{id}", orderHandler.GetByID)
 
 	addr := ":" + port
 	log.Printf("server listening on %s", addr)
