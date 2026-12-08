@@ -3,6 +3,8 @@ import { ApiError, apiClient } from '../api/client';
 import { useDebounce } from '../hooks/useDebounce';
 import type { Product } from '../types/api';
 import { formatRelativeTime, formatRupiah } from '../utils/format';
+import { AdjustStockModal } from './AdjustStockModal';
+import { MovementsModal } from './MovementsModal';
 import { ProductFormModal } from './ProductFormModal';
 
 type ProductFilter = 'all' | 'active' | 'inactive' | 'low_stock';
@@ -24,6 +26,8 @@ export function ProductsPage({ refreshTrigger, onMutated }: ProductsPageProps) {
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
+  const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
 
   const fetchProducts = useCallback(async () => {
     setLoading(true);
@@ -166,6 +170,12 @@ export function ProductsPage({ refreshTrigger, onMutated }: ProductsPageProps) {
                   </td>
                   <td>{formatRelativeTime(p.last_movement_at)}</td>
                   <td className="actions-cell">
+                    <button type="button" onClick={() => setAdjustingProduct(p)}>
+                      Adjust Stock
+                    </button>
+                    <button type="button" onClick={() => setHistoryProduct(p)}>
+                      History
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -195,6 +205,21 @@ export function ProductsPage({ refreshTrigger, onMutated }: ProductsPageProps) {
             onMutated();
           }}
         />
+      )}
+
+      {adjustingProduct && (
+        <AdjustStockModal
+          product={adjustingProduct}
+          onClose={() => setAdjustingProduct(null)}
+          onSaved={() => {
+            setAdjustingProduct(null);
+            onMutated();
+          }}
+        />
+      )}
+
+      {historyProduct && (
+        <MovementsModal product={historyProduct} onClose={() => setHistoryProduct(null)} />
       )}
     </section>
   );
