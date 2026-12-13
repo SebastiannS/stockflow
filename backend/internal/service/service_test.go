@@ -400,3 +400,105 @@ func TestOrderCancel_ConcurrentRequestsRestoreStockOnce(t *testing.T) {
 		t.Fatalf("expected stock restored once: stock=%d movements=%d", stock, restoredMovements)
 	}
 }
+
+func TestOrderIdempotency_ConcurrentReplay(t *testing.T) {
+	pool := openTestPool(t)
+	product := createTempProduct(t, pool, "TEST-IDEMPOTENCY", 5)
+	svc := NewOrderService(repository.NewOrderRepository(pool))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	key := product.SKU
+	customer := product.SKU
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, `DELETE FROM order_idempotency WHERE idempotency_key = $1`, key)
+		_, _ = pool.Exec(ctx, `DELETE FROM sales_order_items WHERE sku = $1`, product.SKU)
+		_, _ = pool.Exec(ctx, `DELETE FROM sales_orders WHERE customer = $1`, customer)
+	})
+	qty := 3
+	req := model.CreateOrderRequest{Customer: customer, Items: []model.OrderItemRequest{{SKU: product.SKU, Qty: &qty}}}
+
+	type submitResult struct {
+		order model.SalesOrder
+		err   error
+	}
+	results := make(chan submitResult, 2)
+	start := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			order, err := svc.CreateWithIdempotency(ctx, req, key)
+			results <- submitResult{order, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil {
+		t.Fatalf("expected both calls to succeed: %v, %v", first.err, second.err)
+	}
+	if first.order.ID == 0 || first.order.ID != second.order.ID || len(second.order.Items) != 1 {
+		t.Fatalf("expected replay of the order: %+v, %+v", first.order, second.order)
+	}
+
+	differentQty := 1
+	_, err := svc.CreateWithIdempotency(ctx, model.CreateOrderRequest{
+		Customer: customer, Items: []model.OrderItemRequest{{SKU: product.SKU, Qty: &differentQty}},
+	}, key)
+	if !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("expected idempotency conflict, got %v", err)
+	}
+
+	var stock, orderCount, movementCount int
+	err = pool.QueryRow(ctx, `
+		SELECT stock,
+			(SELECT COUNT(*) FROM sales_orders WHERE customer = $2),
+			(SELECT COUNT(*) FROM stock_movements WHERE product_id = $1 AND type = 'out')
+		FROM products WHERE id = $1
+	`, product.ID, customer).Scan(&stock, &orderCount, &movementCount)
+	if err != nil {
+		t.Fatalf("check order side effects: %v", err)
+	}
+	if stock != 2 || orderCount != 1 || movementCount != 1 {
+		t.Fatalf("expected one order and one stock change: stock=%d orders=%d movements=%d", stock, orderCount, movementCount)
+	}
+
+	if _, err := svc.Cancel(ctx, first.order.ID); err != nil {
+		t.Fatalf("cancel original order: %v", err)
+	}
+	replayed, err := svc.CreateWithIdempotency(ctx, req, key)
+	if err != nil || replayed.ID != first.order.ID || replayed.Status != "CREATED" {
+		t.Fatalf("expected original creation response after cancellation, got %+v, %v", replayed, err)
+	}
+}
+
+func TestOrderIdempotency_FailedAttemptCanRetry(t *testing.T) {
+	pool := openTestPool(t)
+	product := createTempProduct(t, pool, "TEST-IDEMPOTENCY-RETRY", 1)
+	svc := NewOrderService(repository.NewOrderRepository(pool))
+	ctx := context.Background()
+	key := product.SKU
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, `DELETE FROM order_idempotency WHERE idempotency_key = $1`, key)
+		_, _ = pool.Exec(ctx, `DELETE FROM sales_order_items WHERE sku = $1`, product.SKU)
+		_, _ = pool.Exec(ctx, `DELETE FROM sales_orders WHERE customer = $1`, product.SKU)
+	})
+
+	qty := 2
+	req := model.CreateOrderRequest{Customer: product.SKU, Items: []model.OrderItemRequest{{SKU: product.SKU, Qty: &qty}}}
+	_, err := svc.CreateWithIdempotency(ctx, req, key)
+	if !errors.Is(err, ErrInsufficientStock) {
+		t.Fatalf("expected insufficient stock, got %v", err)
+	}
+
+	restock := 2
+	stockSvc := NewStockService(repository.NewStockRepository(pool), repository.NewProductRepository(pool))
+	if _, err := stockSvc.Adjust(ctx, product.ID, model.AdjustStockRequest{Type: "in", Qty: &restock}); err != nil {
+		t.Fatalf("restock for retry: %v", err)
+	}
+	order, err := svc.CreateWithIdempotency(ctx, req, key)
+	if err != nil || order.ID == 0 {
+		t.Fatalf("expected retry to create the order, got %+v, %v", order, err)
+	}
+}

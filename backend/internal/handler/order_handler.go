@@ -37,12 +37,14 @@ func (h *OrderHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	order, err := h.svc.Create(r.Context(), req)
+	order, err := h.svc.CreateWithIdempotency(r.Context(), req, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		var insuff *service.InsufficientStockError
 		switch {
 		case errors.Is(err, service.ErrValidation):
 			writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		case errors.Is(err, service.ErrIdempotencyConflict):
+			writeError(w, http.StatusConflict, "IDEMPOTENCY_KEY_CONFLICT", err.Error())
 		case errors.As(err, &insuff):
 			avail := insuff.Available
 			writeJSON(w, http.StatusConflict, model.ErrorResponse{
