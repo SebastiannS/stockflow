@@ -2,40 +2,38 @@
 
 Mini inventory & sales order app using Go, PostgreSQL, and React + TypeScript.
 
-## Prerequisites
-
-- Docker Desktop
-- Node.js (v18+) and npm
-
 ## How to Run
 
-### 1. Start PostgreSQL and Go Backend
-
-From the root folder (`stockflow/`):
+With Docker Desktop open, run from the root folder:
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
-This brings up PostgreSQL (`5432`) with `backend/migrations/001_schema.sql` and `002_seed.sql` applied (14 products + 2 sample orders), and starts the Go API on port `8080`.
-
-Quick check:
+Open http://localhost:3000 for StockFlow. Compose starts React via Nginx, the Go API on port 8080, and PostgreSQL on port 5432. Nginx sends browser requests under /api to the backend service. On the first start with a fresh database volume, PostgreSQL runs the SQL in backend/migrations and loads 14 products and 2 sample orders.
 
 ```bash
-curl http://localhost:8080/api/health
+curl http://localhost:3000/api/health
 ```
 
-### 2. Start React Frontend
-
-In another terminal:
+If your database volume was created before Idempotency-Key support, apply migration 003 to that database once:
 
 ```bash
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U stockflow -d stockflow -f /docker-entrypoint-initdb.d/003_order_idempotency.sql
+```
+
+### Frontend development with Vite
+
+For hot reload, use Node.js 22.12+ and npm. Start the dependencies, then the local frontend:
+
+```bash
+docker compose up -d --build --wait postgres backend
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`. Vite proxies `/api` requests to `http://localhost:8080`.
+Open http://localhost:5173 or the address printed by Vite. The Vite /api proxy forwards requests to localhost:8080.
 
 ## Running Tests
 
@@ -112,9 +110,7 @@ curl -X POST http://localhost:8080/api/orders/1/cancel
 
 ## What I Would Improve Next
 
-- Add `Idempotency-Key` support on `POST /api/orders` to handle retries safely.
-- Add a frontend container to `docker-compose.yml` so everything runs with one command.
-- Add UI pagination for products/orders and a daily sales report endpoint.
+- Add UI pagination for products and orders.
 - Add HTTP handler tests using `httptest`.
 
 ## Time Spent
