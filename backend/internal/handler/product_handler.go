@@ -95,6 +95,8 @@ func (h *ProductHandler) Update(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "NOT_FOUND", "product not found")
 		case errors.Is(err, service.ErrDuplicateSKU):
 			writeError(w, http.StatusConflict, "DUPLICATE_SKU", "sku already exists")
+		case errors.Is(err, service.ErrSKUUsedInOrder):
+			writeError(w, http.StatusConflict, "SKU_USED_IN_ORDER", "SKU cannot be changed because it is already used in a sales order.")
 		default:
 			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update product")
 		}

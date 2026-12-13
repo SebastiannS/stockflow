@@ -21,6 +21,9 @@ var ErrProductNotFound = errors.New("product not found")
 // ErrDuplicateSKU indicates the requested SKU already exists.
 var ErrDuplicateSKU = errors.New("duplicate sku")
 
+// ErrSKUUsedInOrder indicates a sales order still references the SKU.
+var ErrSKUUsedInOrder = errors.New("sku is used in a sales order")
+
 // ProductRepository provides access to product data in PostgreSQL.
 type ProductRepository struct {
 	pool *pgxpool.Pool
@@ -148,6 +151,11 @@ func (r *ProductRepository) Update(ctx context.Context, id int, sku, name string
 		}
 		if isUniqueViolation(err) {
 			return model.Product{}, ErrDuplicateSKU
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" &&
+			pgErr.TableName == "sales_order_items" && pgErr.ConstraintName == "sales_order_items_sku_fkey" {
+			return model.Product{}, ErrSKUUsedInOrder
 		}
 		return model.Product{}, fmt.Errorf("update product: %w", err)
 	}

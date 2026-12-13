@@ -16,6 +16,10 @@ Open http://localhost:3000 for StockFlow. Compose starts React via Nginx, the Go
 curl http://localhost:3000/api/health
 ```
 
+Use `docker compose ps` to check that PostgreSQL, the API, and the frontend
+are healthy. Use `docker compose down` to stop the local stack and keep the
+database volume.
+
 If your database volume was created before Idempotency-Key support, apply migration 003 to that database once:
 
 ```bash
@@ -37,16 +41,25 @@ Open http://localhost:5173 or the address printed by Vite. The Vite /api proxy f
 
 ## Running Tests
 
-Backend tests (with race detector):
+Run backend integration tests against a local test database with the migrations
+applied. The tests create and remove test records. With the Compose development
+stack running, use:
 
 ```bash
 docker compose exec backend go test -v -race ./...
+```
+
+To check only the product SKU edit regression:
+
+```bash
+docker compose exec backend go test -v ./internal/handler -run TestProductUpdate_SKUUsedInOrder -count=1
 ```
 
 Frontend unit tests and typecheck build:
 
 ```bash
 cd frontend
+npm ci
 npm test
 npm run build
 ```
@@ -65,6 +78,17 @@ Create a product:
 curl -X POST http://localhost:8080/api/products \
   -H "Content-Type: application/json" \
   -d '{"sku":"SKU-015","name":"USB Microphone","price":350000,"stock":10,"is_active":true}'
+```
+
+Update a product. Editing the name or price with the existing SKU is allowed.
+Changing a SKU referenced by a sales order returns `409 SKU_USED_IN_ORDER` and
+leaves the product unchanged. Attempting to use another product's SKU returns
+`409 DUPLICATE_SKU`.
+
+```bash
+curl -X PUT http://localhost:8080/api/products/2 \
+  -H "Content-Type: application/json" \
+  -d '{"sku":"SKU-002","name":"Mouse Wireless M2","price":190000}'
 ```
 
 Adjust stock (`in` or `out`):
@@ -95,14 +119,28 @@ Get order detail:
 curl http://localhost:8080/api/orders/1
 ```
 
+For safe retries, include an `Idempotency-Key` header on the first
+`POST /api/orders` request and reuse that key with the same order data on retry.
+The API returns the original successful result. Reusing the key with different
+valid order data returns `409 IDEMPOTENCY_KEY_CONFLICT`. Use a new key for a new
+order. The web form currently submits without a key.
+
 Cancel an order:
 
 ```bash
 curl -X POST http://localhost:8080/api/orders/1/cancel
 ```
 
+Get daily sales using a calendar date in WIB. The dashboard uses this endpoint
+to show the order count and sales total for orders that have not been cancelled.
+
+```bash
+curl "http://localhost:3000/api/reports/daily-sales?date=2026-12-13"
+```
+
 ## Design Decisions
 
+- **Backend layers:** Handlers handle HTTP input and responses. Services validate business rules and coordinate transactional work. Repositories execute SQL using the shared database pool. Transaction helpers commit successful work or roll back on error.
 - **`last_movement_at`:** Computed via `LEFT JOIN stock_movements` + `MAX(sm.created_at)` in `GET /api/products` instead of storing an extra column on `products`, so it never goes out of sync with `stock_movements`.
 - **Order concurrency & atomicity:** `POST /api/orders` runs inside one DB transaction, sorts SKUs before `SELECT ... FOR UPDATE` to avoid deadlocks, and guards stock decrements with `UPDATE products SET stock = stock - $1 WHERE id = $2 AND stock >= $1` alongside the schema `CHECK (stock >= 0)`.
 - **Prices & totals:** Stored as integer IDR (`INTEGER`) and computed server-side from `products.price`.
@@ -115,4 +153,4 @@ curl -X POST http://localhost:8080/api/orders/1/cancel
 
 ## Time Spent
 
-Roughly 6 hours total across setup, Go API + concurrency tests, React UI + Vitest, and testing.
+Roughly 6 hours for the initial submission across setup, API, frontend, and testing. The estimate excludes subsequent review and revisions.

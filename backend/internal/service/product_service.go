@@ -13,6 +13,7 @@ var (
 	ErrValidation        = errors.New("validation error")
 	ErrNotFound          = errors.New("not found")
 	ErrDuplicateSKU      = errors.New("duplicate sku")
+	ErrSKUUsedInOrder    = errors.New("sku is used in a sales order")
 	ErrProductHasHistory = errors.New("product has history")
 )
 
@@ -109,6 +110,8 @@ func (s *ProductService) Update(ctx context.Context, id int, req model.UpdatePro
 		return model.Product{}, ErrNotFound
 	case errors.Is(err, repository.ErrDuplicateSKU):
 		return model.Product{}, ErrDuplicateSKU
+	case errors.Is(err, repository.ErrSKUUsedInOrder):
+		return model.Product{}, ErrSKUUsedInOrder
 	default:
 		return product, err
 	}
