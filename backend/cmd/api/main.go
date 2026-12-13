@@ -10,6 +10,7 @@ import (
 
 	"stockflow-backend/internal/db"
 	"stockflow-backend/internal/handler"
+	"stockflow-backend/internal/repository"
 	"stockflow-backend/internal/service"
 )
 
@@ -35,7 +36,7 @@ func main() {
 
 	log.Println("connected to PostgreSQL")
 
-	productSvc := service.NewProductService(pool)
+	productSvc := service.NewProductService(pool, repository.NewProductRepository(pool))
 	productHandler := handler.NewProductHandler(productSvc)
 	stockSvc := service.NewStockService(pool)
 	stockHandler := handler.NewStockHandler(stockSvc)

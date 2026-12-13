@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"stockflow-backend/internal/model"
+	"stockflow-backend/internal/repository"
 )
 
 var (
@@ -36,11 +37,12 @@ func (e *ValidationError) Unwrap() error {
 // ProductService handles product persistence and business rules.
 type ProductService struct {
 	pool *pgxpool.Pool
+	repo *repository.ProductRepository
 }
 
 // NewProductService creates a new ProductService.
-func NewProductService(pool *pgxpool.Pool) *ProductService {
-	return &ProductService{pool: pool}
+func NewProductService(pool *pgxpool.Pool, repo *repository.ProductRepository) *ProductService {
+	return &ProductService{pool: pool, repo: repo}
 }
 
 // List returns paginated products matching an optional case-insensitive search on sku or name.
@@ -230,36 +232,32 @@ func (s *ProductService) Update(ctx context.Context, id int, req model.UpdatePro
 
 // Delete removes a product only if it has no movement history or order references.
 func (s *ProductService) Delete(ctx context.Context, id int) error {
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM products WHERE id = $1)`, id).Scan(&exists); err != nil {
-		return fmt.Errorf("check product exists: %w", err)
+	exists, err := s.repo.Exists(ctx, id)
+	if err != nil {
+		return err
 	}
 	if !exists {
 		return ErrNotFound
 	}
 
-	var hasHistory bool
-	if err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM stock_movements WHERE product_id = $1)
-	`, id).Scan(&hasHistory); err != nil {
-		return fmt.Errorf("check stock_movements: %w", err)
+	hasHistory, err := s.repo.HasMovementHistory(ctx, id)
+	if err != nil {
+		return err
 	}
 	if hasHistory {
 		return ErrProductHasHistory
 	}
 
-	tag, err := s.pool.Exec(ctx, `DELETE FROM products WHERE id = $1`, id)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			return ErrProductHasHistory
-		}
-		return fmt.Errorf("delete product: %w", err)
+	deleted, err := s.repo.DeleteByID(ctx, id)
+	if errors.Is(err, repository.ErrProductReferenced) {
+		return ErrProductHasHistory
 	}
-	if tag.RowsAffected() == 0 {
+	if err != nil {
+		return err
+	}
+	if !deleted {
 		return ErrNotFound
 	}
-
 	return nil
 }
 

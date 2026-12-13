@@ -14,6 +14,7 @@ import (
 
 	"stockflow-backend/internal/db"
 	"stockflow-backend/internal/model"
+	"stockflow-backend/internal/repository"
 )
 
 func openTestPool(t *testing.T) *pgxpool.Pool {
@@ -37,7 +38,7 @@ func openTestPool(t *testing.T) *pgxpool.Pool {
 
 func createTempProduct(t *testing.T, pool *pgxpool.Pool, prefix string, stock int) model.Product {
 	t.Helper()
-	svc := NewProductService(pool)
+	svc := NewProductService(pool, repository.NewProductRepository(pool))
 	sku := fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 	price := 10000
 	p, err := svc.Create(context.Background(), model.CreateProductRequest{
