@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,7 +39,7 @@ func openTestPool(t *testing.T) *pgxpool.Pool {
 
 func createTempProduct(t *testing.T, pool *pgxpool.Pool, prefix string, stock int) model.Product {
 	t.Helper()
-	svc := NewProductService(pool, repository.NewProductRepository(pool))
+	svc := NewProductService(repository.NewProductRepository(pool))
 	sku := fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 	price := 10000
 	p, err := svc.Create(context.Background(), model.CreateProductRequest{
@@ -218,5 +219,52 @@ func TestOrderCreate_ConcurrentOrdersNeverGoNegative(t *testing.T) {
 	}
 	if finalStock != 1 {
 		t.Fatalf("expected final stock=1 (never negative), got %d", finalStock)
+	}
+}
+
+func TestProductService_ListCreateAndUpdate(t *testing.T) {
+	pool := openTestPool(t)
+	product := createTempProduct(t, pool, "TEST-PRODUCT", 5)
+	svc := NewProductService(repository.NewProductRepository(pool))
+	ctx := context.Background()
+
+	list, err := svc.List(ctx, strings.ToLower(product.SKU), 1, 1)
+	if err != nil {
+		t.Fatalf("search products: %v", err)
+	}
+	if list.Page != 1 || list.Limit != 1 || list.Total != 1 || len(list.Data) != 1 || list.Data[0].ID != product.ID {
+		t.Fatalf("unexpected search result: %+v", list)
+	}
+
+	price := 12000
+	_, err = svc.Create(ctx, model.CreateProductRequest{SKU: product.SKU, Name: product.Name, Price: &price})
+	if !errors.Is(err, ErrDuplicateSKU) {
+		t.Fatalf("expected duplicate SKU error, got %v", err)
+	}
+
+	inactive := false
+	updated, err := svc.Update(ctx, product.ID, model.UpdateProductRequest{
+		SKU: product.SKU, Name: "Updated product", Price: &price, IsActive: &inactive,
+	})
+	if err != nil {
+		t.Fatalf("update product: %v", err)
+	}
+	if updated.Name != "Updated product" || updated.Price != price || updated.Stock != 5 || updated.IsActive {
+		t.Fatalf("unexpected updated product: %+v", updated)
+	}
+
+	updated, err = svc.Update(ctx, product.ID, model.UpdateProductRequest{
+		SKU: product.SKU, Name: "Updated again", Price: &price,
+	})
+	if err != nil {
+		t.Fatalf("update product without active status: %v", err)
+	}
+	if updated.IsActive {
+		t.Fatal("update without active status must keep the product inactive")
+	}
+
+	_, err = svc.Update(ctx, 0, model.UpdateProductRequest{SKU: product.SKU, Name: product.Name, Price: &price})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected not found error, got %v", err)
 	}
 }
