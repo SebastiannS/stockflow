@@ -5,6 +5,7 @@ import type {
   ApiErrorEnvelope,
   CreateOrderInput,
   CreateProductInput,
+  DailySalesReport,
   OrderListResponse,
   Product,
   ProductListResponse,
@@ -105,6 +106,11 @@ export const apiClient = {
 
   listMovements(productId: number): Promise<StockMovementListResponse> {
     return request<StockMovementListResponse>(`/api/products/${productId}/movements`);
+  },
+
+  dailySales(date: string, signal?: AbortSignal): Promise<DailySalesReport> {
+    const query = new URLSearchParams({ date });
+    return request<DailySalesReport>(`/api/reports/daily-sales?${query}`, { signal });
   },
 
   listOrders(): Promise<OrderListResponse> {

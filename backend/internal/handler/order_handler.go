@@ -108,3 +108,16 @@ func (h *OrderHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, order)
 }
+
+func (h *OrderHandler) DailySales(w http.ResponseWriter, r *http.Request) {
+	report, err := h.svc.DailySales(r.Context(), r.URL.Query().Get("date"))
+	if errors.Is(err, service.ErrValidation) {
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load daily sales")
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}

@@ -101,3 +101,9 @@ export interface SalesOrder {
 export interface OrderListResponse {
   data: SalesOrder[];
 }
+
+export interface DailySalesReport {
+  date: string;
+  order_count: number;
+  total_sales: number;
+}

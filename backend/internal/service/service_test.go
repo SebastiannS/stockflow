@@ -502,3 +502,44 @@ func TestOrderIdempotency_FailedAttemptCanRetry(t *testing.T) {
 		t.Fatalf("expected retry to create the order, got %+v, %v", order, err)
 	}
 }
+
+func TestDailySales_WIBBoundariesAndCancelledOrders(t *testing.T) {
+	pool := openTestPool(t)
+	config := pool.Config()
+	config.MaxConns = 1
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `
+			CREATE TEMP TABLE sales_orders (status TEXT, total INTEGER, created_at TIMESTAMPTZ);
+			INSERT INTO sales_orders (status, total, created_at) VALUES
+				('CREATED', 100, '2026-12-12 16:59:59+00'),
+				('CREATED', 200, '2026-12-12 17:00:00+00'),
+				('CREATED', 300, '2026-12-13 16:59:59+00'),
+				('CANCELLED', 400, '2026-12-13 12:00:00+00'),
+				('CREATED', 500, '2026-12-13 17:00:00+00')
+		`)
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reportPool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("create report test pool: %v", err)
+	}
+	t.Cleanup(reportPool.Close)
+	svc := NewOrderService(repository.NewOrderRepository(reportPool))
+	report, err := svc.DailySales(ctx, "2026-12-13")
+	if err != nil {
+		t.Fatalf("daily sales: %v", err)
+	}
+	if report.Date != "2026-12-13" || report.OrderCount != 2 || report.TotalSales != 500 {
+		t.Fatalf("unexpected daily sales: %+v", report)
+	}
+
+	empty, err := svc.DailySales(ctx, "2026-12-15")
+	if err != nil || empty.OrderCount != 0 || empty.TotalSales != 0 {
+		t.Fatalf("expected an empty date, got %+v, %v", empty, err)
+	}
+	if _, err := svc.DailySales(ctx, "2026-02-30"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected invalid date error, got %v", err)
+	}
+}

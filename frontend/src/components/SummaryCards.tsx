@@ -1,11 +1,13 @@
+import { DailySalesCard } from './DailySalesCard';
 import type { Product } from '../types/api';
 import { formatRupiah } from '../utils/format';
 
 interface SummaryCardsProps {
   products: Product[];
+  refreshTrigger: number;
 }
 
-export function SummaryCards({ products }: SummaryCardsProps) {
+export function SummaryCards({ products, refreshTrigger }: SummaryCardsProps) {
   const totalProducts = products.length;
   const activeProducts = products.filter((p) => p.is_active).length;
   const totalStockValue = products.reduce((sum, p) => sum + p.price * p.stock, 0);
@@ -29,6 +31,7 @@ export function SummaryCards({ products }: SummaryCardsProps) {
         <div className="summary-label">Low Stock (&le; 10)</div>
         <div className="summary-value">{lowStockCount}</div>
       </div>
+      <DailySalesCard refreshTrigger={refreshTrigger} />
     </div>
   );
 }

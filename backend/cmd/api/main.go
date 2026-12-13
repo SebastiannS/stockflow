@@ -57,6 +57,7 @@ func main() {
 	mux.HandleFunc("POST /api/products/{id}/stock", stockHandler.Adjust)
 	mux.HandleFunc("GET /api/products/{id}/movements", stockHandler.ListMovements)
 	mux.HandleFunc("GET /api/orders", orderHandler.List)
+	mux.HandleFunc("GET /api/reports/daily-sales", orderHandler.DailySales)
 	mux.HandleFunc("POST /api/orders", orderHandler.Create)
 	mux.HandleFunc("POST /api/orders/{id}/cancel", orderHandler.Cancel)
 	mux.HandleFunc("GET /api/orders/{id}", orderHandler.GetByID)

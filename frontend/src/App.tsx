@@ -56,7 +56,7 @@ function App() {
       </header>
 
       <main className="app-main">
-        <SummaryCards products={summaryProducts} />
+        <SummaryCards products={summaryProducts} refreshTrigger={refreshTrigger} />
         {activeTab === 'products' ? (
           <ProductsPage refreshTrigger={refreshTrigger} onMutated={handleMutated} />
         ) : (
