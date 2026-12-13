@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"stockflow-backend/internal/model"
+	"stockflow-backend/internal/repository"
 )
 
 var ErrInsufficientStock = errors.New("insufficient stock")
@@ -30,12 +28,13 @@ func (e *InsufficientStockError) Unwrap() error {
 
 // StockService handles atomic stock adjustments and movement history queries.
 type StockService struct {
-	pool *pgxpool.Pool
+	repo     *repository.StockRepository
+	products *repository.ProductRepository
 }
 
 // NewStockService creates a new StockService.
-func NewStockService(pool *pgxpool.Pool) *StockService {
-	return &StockService{pool: pool}
+func NewStockService(repo *repository.StockRepository, products *repository.ProductRepository) *StockService {
+	return &StockService{repo: repo, products: products}
 }
 
 // Adjust atomically updates product stock and writes a stock_movements row in one transaction.
@@ -50,107 +49,51 @@ func (s *StockService) Adjust(ctx context.Context, productID int, req model.Adju
 	qty := *req.Qty
 	note := strings.TrimSpace(req.Note)
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return model.AdjustStockResponse{}, fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	var currentStock int
-	err = tx.QueryRow(ctx, `
-		SELECT stock
-		FROM products
-		WHERE id = $1
-		FOR UPDATE
-	`, productID).Scan(&currentStock)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return model.AdjustStockResponse{}, ErrNotFound
-		}
-		return model.AdjustStockResponse{}, fmt.Errorf("lock product: %w", err)
-	}
-
-	if moveType == "out" && currentStock < qty {
-		return model.AdjustStockResponse{}, &InsufficientStockError{Available: currentStock}
-	}
-
 	delta := qty
 	if moveType == "out" {
 		delta = -qty
 	}
 
-	var p model.Product
-	err = tx.QueryRow(ctx, `
-		UPDATE products
-		SET stock = stock + $1
-		WHERE id = $2 AND stock + $1 >= 0
-		RETURNING id, sku, name, price, stock, is_active, created_at
-	`, delta, productID).Scan(
-		&p.ID, &p.SKU, &p.Name, &p.Price, &p.Stock, &p.IsActive, &p.CreatedAt,
-	)
+	var result model.AdjustStockResponse
+	err := s.repo.WithAdjustment(ctx, func(tx *repository.StockAdjustment) error {
+		currentStock, err := tx.LockProductStock(ctx, productID)
+		if errors.Is(err, repository.ErrProductNotFound) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if moveType == "out" && currentStock < qty {
+			return &InsufficientStockError{Available: currentStock}
+		}
+
+		product, err := tx.UpdateStock(ctx, productID, delta)
+		if err != nil {
+			return err
+		}
+		movement, err := tx.InsertMovement(ctx, productID, moveType, qty, note)
+		if err != nil {
+			return err
+		}
+
+		product.LastMovementAt = &movement.CreatedAt
+		result = model.AdjustStockResponse{Product: product, Movement: movement}
+		return nil
+	})
 	if err != nil {
-		return model.AdjustStockResponse{}, fmt.Errorf("update stock: %w", err)
+		return model.AdjustStockResponse{}, err
 	}
-
-	var m model.StockMovement
-	err = tx.QueryRow(ctx, `
-		INSERT INTO stock_movements (product_id, type, qty, note)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, product_id, type, qty, COALESCE(note, ''), created_at
-	`, productID, moveType, qty, note).Scan(
-		&m.ID, &m.ProductID, &m.Type, &m.Qty, &m.Note, &m.CreatedAt,
-	)
-	if err != nil {
-		return model.AdjustStockResponse{}, fmt.Errorf("insert stock movement: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return model.AdjustStockResponse{}, fmt.Errorf("commit tx: %w", err)
-	}
-
-	mCreatedAt := m.CreatedAt
-	p.LastMovementAt = &mCreatedAt
-
-	return model.AdjustStockResponse{
-		Product:  p,
-		Movement: m,
-	}, nil
+	return result, nil
 }
 
 // ListMovements returns stock movement history for a product, newest first.
 func (s *StockService) ListMovements(ctx context.Context, productID int) (model.StockMovementListResponse, error) {
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM products WHERE id = $1)`, productID).Scan(&exists); err != nil {
-		return model.StockMovementListResponse{}, fmt.Errorf("check product exists: %w", err)
+	exists, err := s.products.Exists(ctx, productID)
+	if err != nil {
+		return model.StockMovementListResponse{}, err
 	}
 	if !exists {
 		return model.StockMovementListResponse{}, ErrNotFound
 	}
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, product_id, type, qty, COALESCE(note, ''), created_at
-		FROM stock_movements
-		WHERE product_id = $1
-		ORDER BY created_at DESC, id DESC
-	`, productID)
-	if err != nil {
-		return model.StockMovementListResponse{}, fmt.Errorf("query movements: %w", err)
-	}
-	defer rows.Close()
-
-	movements := make([]model.StockMovement, 0)
-	for rows.Next() {
-		var m model.StockMovement
-		if err := rows.Scan(&m.ID, &m.ProductID, &m.Type, &m.Qty, &m.Note, &m.CreatedAt); err != nil {
-			return model.StockMovementListResponse{}, fmt.Errorf("scan movement: %w", err)
-		}
-		movements = append(movements, m)
-	}
-	if err := rows.Err(); err != nil {
-		return model.StockMovementListResponse{}, fmt.Errorf("iterate movements: %w", err)
-	}
-
-	return model.StockMovementListResponse{Data: movements}, nil
+	return s.repo.ListMovements(ctx, productID)
 }

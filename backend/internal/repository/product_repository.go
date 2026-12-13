@@ -15,7 +15,7 @@ import (
 // ErrProductReferenced indicates a product is still referenced by other rows.
 var ErrProductReferenced = errors.New("product is referenced")
 
-// ErrProductNotFound indicates an update found no product with the given ID.
+// ErrProductNotFound indicates a query found no product with the given ID.
 var ErrProductNotFound = errors.New("product not found")
 
 // ErrDuplicateSKU indicates the requested SKU already exists.

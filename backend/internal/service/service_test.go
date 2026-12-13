@@ -64,7 +64,7 @@ func createTempProduct(t *testing.T, pool *pgxpool.Pool, prefix string, stock in
 func TestStockAdjust_InsufficientStockRejectedWithNothingWritten(t *testing.T) {
 	pool := openTestPool(t)
 	prod := createTempProduct(t, pool, "TEST-INSUFF", 5)
-	stockSvc := NewStockService(pool)
+	stockSvc := NewStockService(repository.NewStockRepository(pool), repository.NewProductRepository(pool))
 
 	qty := 10
 	_, err := stockSvc.Adjust(context.Background(), prod.ID, model.AdjustStockRequest{
@@ -101,7 +101,7 @@ func TestStockAdjust_InsufficientStockRejectedWithNothingWritten(t *testing.T) {
 func TestStockAdjust_HappyPathWritesMovementAndUpdatesStock(t *testing.T) {
 	pool := openTestPool(t)
 	prod := createTempProduct(t, pool, "TEST-HAPPY", 5)
-	stockSvc := NewStockService(pool)
+	stockSvc := NewStockService(repository.NewStockRepository(pool), repository.NewProductRepository(pool))
 
 	qty := 7
 	res, err := stockSvc.Adjust(context.Background(), prod.ID, model.AdjustStockRequest{
@@ -125,6 +125,14 @@ func TestStockAdjust_HappyPathWritesMovementAndUpdatesStock(t *testing.T) {
 	}
 	if movementCount != 1 {
 		t.Fatalf("expected 1 stock_movement written, got %d", movementCount)
+	}
+
+	history, err := stockSvc.ListMovements(context.Background(), prod.ID)
+	if err != nil {
+		t.Fatalf("list movements: %v", err)
+	}
+	if len(history.Data) != 1 || history.Data[0].ID != res.Movement.ID || history.Data[0].Note != "restock delivery" {
+		t.Fatalf("unexpected stock history: %+v", history)
 	}
 }
 

@@ -36,9 +36,10 @@ func main() {
 
 	log.Println("connected to PostgreSQL")
 
-	productSvc := service.NewProductService(repository.NewProductRepository(pool))
+	productRepo := repository.NewProductRepository(pool)
+	productSvc := service.NewProductService(productRepo)
 	productHandler := handler.NewProductHandler(productSvc)
-	stockSvc := service.NewStockService(pool)
+	stockSvc := service.NewStockService(repository.NewStockRepository(pool), productRepo)
 	stockHandler := handler.NewStockHandler(stockSvc)
 	orderSvc := service.NewOrderService(pool)
 	orderHandler := handler.NewOrderHandler(orderSvc)
