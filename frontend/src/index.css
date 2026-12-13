@@ -212,6 +212,46 @@ th {
   color: #475569;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.table-skeleton-row {
+  height: 46px;
+}
+
+.table-skeleton-bar {
+  display: block;
+  width: 72%;
+  height: 12px;
+  border-radius: 4px;
+  background-color: #dce5f0;
+  animation: table-skeleton-pulse 1.4s ease-in-out infinite alternate;
+}
+
+.table-skeleton-row td:nth-child(even) .table-skeleton-bar {
+  width: 56%;
+}
+
+@keyframes table-skeleton-pulse {
+  to {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .table-skeleton-bar {
+    animation: none;
+  }
+}
+
 .state-box {
   padding: 20px;
   text-align: center;

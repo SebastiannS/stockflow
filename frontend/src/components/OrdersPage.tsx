@@ -3,6 +3,7 @@ import { ApiError, apiClient } from '../api/client';
 import type { Product, SalesOrder } from '../types/api';
 import { formatRelativeTime, formatRupiah } from '../utils/format';
 import { CreateOrderPanel } from './CreateOrderPanel';
+import { TableSkeletonRows } from './TableSkeletonRows';
 
 interface OrdersPageProps {
   products: Product[];
@@ -94,20 +95,21 @@ export function OrdersPage({ products, refreshTrigger, onMutated }: OrdersPagePr
           <h2>Sales Orders</h2>
         </div>
 
-        {loading ? (
-          <div className="state-box">Loading orders...</div>
-        ) : errorMsg ? (
+        <div className="visually-hidden" role="status">
+          {loading ? "Loading orders…" : ""}
+        </div>
+        {!loading && errorMsg ? (
           <div className="alert-error">
             <span>{errorMsg}</span>
             <button type="button" onClick={() => void fetchOrders()}>
               Retry
             </button>
           </div>
-        ) : orders.length === 0 ? (
+        ) : !loading && orders.length === 0 ? (
           <div className="state-box">No sales orders yet.</div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table aria-busy={loading}>
               <thead>
                 <tr>
                   <th>ID</th>
@@ -119,7 +121,7 @@ export function OrdersPage({ products, refreshTrigger, onMutated }: OrdersPagePr
                 </tr>
               </thead>
               <tbody>
-                {orders.map((o) => (
+                {loading ? <TableSkeletonRows columns={6} /> : orders.map((o) => (
                   <tr key={o.id}>
                     <td>#{o.id}</td>
                     <td>{o.customer}</td>

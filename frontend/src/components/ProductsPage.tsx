@@ -6,6 +6,7 @@ import { formatRelativeTime, formatRupiah } from '../utils/format';
 import { AdjustStockModal } from './AdjustStockModal';
 import { MovementsModal } from './MovementsModal';
 import { ProductFormModal } from './ProductFormModal';
+import { TableSkeletonRows } from './TableSkeletonRows';
 
 type ProductFilter = 'all' | 'active' | 'inactive' | 'low_stock';
 
@@ -129,20 +130,21 @@ export function ProductsPage({ refreshTrigger, onMutated }: ProductsPageProps) {
 
       {actionError && <div className="alert-error">{actionError}</div>}
 
-      {loading ? (
-        <div className="state-box">Loading products...</div>
-      ) : errorMsg ? (
+      <div className="visually-hidden" role="status">
+        {loading ? "Loading products…" : ""}
+      </div>
+      {!loading && errorMsg ? (
         <div className="alert-error">
           <div>{errorMsg}</div>
           <button type="button" onClick={() => void fetchProducts()}>
             Retry
           </button>
         </div>
-      ) : filteredProducts.length === 0 ? (
+      ) : !loading && filteredProducts.length === 0 ? (
         <div className="state-box">No products found matching your search/filter.</div>
       ) : (
         <div className="table-wrap">
-          <table>
+          <table aria-busy={loading}>
             <thead>
               <tr>
                 <th>SKU</th>
@@ -155,7 +157,7 @@ export function ProductsPage({ refreshTrigger, onMutated }: ProductsPageProps) {
               </tr>
             </thead>
             <tbody>
-              {filteredProducts.map((p) => (
+              {loading ? <TableSkeletonRows columns={7} /> : filteredProducts.map((p) => (
                 <tr key={p.id}>
                   <td>
                     <code>{p.sku}</code>
