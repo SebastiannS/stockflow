@@ -41,7 +41,7 @@ func main() {
 	productHandler := handler.NewProductHandler(productSvc)
 	stockSvc := service.NewStockService(repository.NewStockRepository(pool), productRepo)
 	stockHandler := handler.NewStockHandler(stockSvc)
-	orderSvc := service.NewOrderService(pool)
+	orderSvc := service.NewOrderService(repository.NewOrderRepository(pool))
 	orderHandler := handler.NewOrderHandler(orderSvc)
 
 	mux := http.NewServeMux()

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"stockflow-backend/internal/db"
@@ -140,7 +142,7 @@ func TestOrderCreate_AtomicRollbackOnInsufficientItem(t *testing.T) {
 	pool := openTestPool(t)
 	prodA := createTempProduct(t, pool, "TEST-ORD-A", 10)
 	prodB := createTempProduct(t, pool, "TEST-ORD-B", 1)
-	orderSvc := NewOrderService(pool)
+	orderSvc := NewOrderService(repository.NewOrderRepository(pool))
 
 	qtyA := 3
 	qtyB := 5
@@ -172,7 +174,7 @@ func TestOrderCreate_AtomicRollbackOnInsufficientItem(t *testing.T) {
 func TestOrderCreate_ConcurrentOrdersNeverGoNegative(t *testing.T) {
 	pool := openTestPool(t)
 	prod := createTempProduct(t, pool, "TEST-CONC", 5)
-	orderSvc := NewOrderService(pool)
+	orderSvc := NewOrderService(repository.NewOrderRepository(pool))
 
 	const workers = 10
 	var (
@@ -274,5 +276,127 @@ func TestProductService_ListCreateAndUpdate(t *testing.T) {
 	_, err = svc.Update(ctx, 0, model.UpdateProductRequest{SKU: product.SKU, Name: product.Name, Price: &price})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected not found error, got %v", err)
+	}
+}
+
+func TestOrderCreate_RollsBackWhenMovementInsertFails(t *testing.T) {
+	pool := openTestPool(t)
+	product := createTempProduct(t, pool, "TEST-ORDER-ROLLBACK", 5)
+	ctx := context.Background()
+
+	// Shadow stock_movements only on this test pool's connections.
+	config := pool.Config()
+	config.MaxConns = 1
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `
+			CREATE TEMP TABLE stock_movements (
+				product_id INTEGER,
+				type TEXT CONSTRAINT test_reject_out_movement CHECK (type <> 'out'),
+				qty INTEGER,
+				note TEXT
+			)
+		`)
+		return err
+	}
+	failingPool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("create test pool: %v", err)
+	}
+	t.Cleanup(failingPool.Close)
+
+	svc := NewOrderService(repository.NewOrderRepository(failingPool))
+	qty := 2
+	_, err = svc.Create(ctx, model.CreateOrderRequest{
+		Customer: product.SKU,
+		Items:    []model.OrderItemRequest{{SKU: product.SKU, Qty: &qty}},
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "test_reject_out_movement" {
+		t.Fatalf("expected injected movement insert error, got %v", err)
+	}
+
+	var stock, orderCount, itemCount int
+	err = pool.QueryRow(ctx, `
+		SELECT stock,
+			(SELECT COUNT(*) FROM sales_orders WHERE customer = $1),
+			(SELECT COUNT(*) FROM sales_order_items WHERE sku = $1)
+		FROM products WHERE id = $2
+	`, product.SKU, product.ID).Scan(&stock, &orderCount, &itemCount)
+	if err != nil {
+		t.Fatalf("verify rollback: %v", err)
+	}
+	if stock != 5 || orderCount != 0 || itemCount != 0 {
+		t.Fatalf("expected no partial write: stock=%d orders=%d items=%d", stock, orderCount, itemCount)
+	}
+	var movementCount int
+	if err := failingPool.QueryRow(ctx, `SELECT COUNT(*) FROM stock_movements WHERE product_id = $1`, product.ID).Scan(&movementCount); err != nil {
+		t.Fatalf("verify no movement was written: %v", err)
+	}
+	if movementCount != 0 {
+		t.Fatalf("expected no movement, got %d", movementCount)
+	}
+}
+
+func TestOrderCancel_ConcurrentRequestsRestoreStockOnce(t *testing.T) {
+	pool := openTestPool(t)
+	product := createTempProduct(t, pool, "TEST-ORDER-CANCEL", 5)
+	svc := NewOrderService(repository.NewOrderRepository(pool))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	qty := 2
+	order, err := svc.Create(ctx, model.CreateOrderRequest{
+		Customer: "Test concurrent cancellation",
+		Items:    []model.OrderItemRequest{{SKU: product.SKU, Qty: &qty}},
+	})
+	if err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM sales_order_items WHERE order_id = $1`, order.ID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM sales_orders WHERE id = $1`, order.ID)
+	})
+
+	results := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			_, err := svc.Cancel(ctx, order.ID)
+			results <- err
+		}()
+	}
+	var success, alreadyCancelled int
+	for i := 0; i < 2; i++ {
+		switch err := <-results; {
+		case err == nil:
+			success++
+		case errors.Is(err, ErrOrderAlreadyCancelled):
+			alreadyCancelled++
+		default:
+			t.Fatalf("unexpected cancellation result: %v", err)
+		}
+	}
+	if success != 1 || alreadyCancelled != 1 {
+		t.Fatalf("expected one success and one conflict, got %d and %d", success, alreadyCancelled)
+	}
+
+	detail, err := svc.GetByID(ctx, order.ID)
+	if err != nil {
+		t.Fatalf("read order after cancellation: %v", err)
+	}
+	if detail.Status != "CANCELLED" || detail.CancelledAt == nil || len(detail.Items) != 1 || detail.Items[0].SKU != product.SKU {
+		t.Fatalf("unexpected cancelled order: %+v", detail)
+	}
+
+	var stock, restoredMovements int
+	err = pool.QueryRow(ctx, `
+		SELECT stock,
+			(SELECT COUNT(*) FROM stock_movements WHERE product_id = $1 AND type = 'in')
+		FROM products WHERE id = $1
+	`, product.ID).Scan(&stock, &restoredMovements)
+	if err != nil {
+		t.Fatalf("check stock and movements after cancellation: %v", err)
+	}
+	if stock != 5 || restoredMovements != 1 {
+		t.Fatalf("expected stock restored once: stock=%d movements=%d", stock, restoredMovements)
 	}
 }

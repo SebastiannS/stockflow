@@ -27,21 +27,9 @@ type StockAdjustment struct {
 
 // WithAdjustment runs the requested work and commits only if it succeeds.
 func (r *StockRepository) WithAdjustment(ctx context.Context, run func(*StockAdjustment) error) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	if err := run(&StockAdjustment{tx: tx}); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
-	}
-	return nil
+	return withTransaction(ctx, r.pool, func(tx pgx.Tx) error {
+		return run(&StockAdjustment{tx: tx})
+	})
 }
 
 func (a *StockAdjustment) LockProductStock(ctx context.Context, productID int) (int, error) {
